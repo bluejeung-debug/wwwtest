@@ -1,4 +1,4 @@
-# [확인용] LangChain 없는 순정 버전 (클라우드/로컬 하이브리드 배포형)
+# [확인용] 서강대 석사급 연구 + 휴게실(잡담) 하이브리드 버전
 import streamlit as st
 import os
 import time
@@ -6,21 +6,17 @@ import google.generativeai as genai
 from tavily import TavilyClient
 from dotenv import load_dotenv
 
-# 1. 환경 설정 로드 (로컬 환경용)
+# 1. 환경 설정 로드
 load_dotenv()
 
-st.set_page_config(page_title="역사 연구 에이전트", page_icon="📜", layout="wide")
+st.set_page_config(page_title="서강 역사 연구소", page_icon="🏛️", layout="wide")
 
 
-# --- 안전장치: API 키 확인 (로컬 + 클라우드 호환) ---
+# --- 안전장치: API 키 확인 ---
 def get_api_key(key_name):
-    # 1. 로컬 .env 파일에서 찾기
     key = os.getenv(key_name)
-    if key:
-        return key
-    # 2. 스트림릿 클라우드 Secrets에서 찾기
-    if key_name in st.secrets:
-        return st.secrets[key_name]
+    if key: return key
+    if key_name in st.secrets: return st.secrets[key_name]
     return None
 
 
@@ -28,197 +24,174 @@ google_api_key = get_api_key("GOOGLE_API_KEY")
 tavily_api_key = get_api_key("TAVILY_API_KEY")
 
 if not google_api_key or not tavily_api_key:
-    st.error("🚨 API 키가 설정되지 않았습니다.")
-    st.info("로컬 환경이면 .env 파일을, 클라우드 환경이면 Secrets 설정을 확인해주세요.")
+    st.error("🚨 API 키 설정이 필요합니다.")
     st.stop()
 
-# --- 순정 라이브러리 설정 (LangChain 미사용) ---
-# 구글 Gemini 설정
+# --- 라이브러리 설정 ---
 try:
     genai.configure(api_key=google_api_key)
-    # Tavily 검색 설정
     tavily = TavilyClient(api_key=tavily_api_key)
 except Exception as e:
-    st.error(f"라이브러리 설정 오류: {e}")
+    st.error(f"설정 오류: {e}")
     st.stop()
 
-st.title("📜 역사 연구 AI : 나만의 지도 교수")
-st.caption("심층 논문 탐색 | 사료 교차 검증 | 학설 및 쟁점 분석")
-st.info("💡 모바일/PC 어디서든 접속 가능하며, 429/404 오류 발생 시 자동으로 우회합니다.")
+# --- 사이드바: 모드 선택 ---
+with st.sidebar:
+    st.header("🏛️ 연구실 모드 설정")
+    mode = st.radio(
+        "기능을 선택하세요:",
+        ["🎓 석사 학위 논문 연구", "☕ 대학원생 휴게실 (잡담)"],
+        index=0
+    )
+    st.divider()
+    st.caption("서강대 사학과 석사 과정 수준의\n엄밀한 사료 비판과 연구를 지향합니다.")
+
+# --- 메인 타이틀 ---
+if mode == "🎓 석사 학위 논문 연구":
+    st.title("🎓 역사학 연구 에이전트 (Master's Level)")
+    st.info("💡 1차 사료와 연구 성과(학설사)를 중심으로 엄밀하게 분석합니다.")
+else:
+    st.title("☕ 대학원생 휴게실")
+    st.info("💡 연구 스트레스, 진로 고민, 잡담 등 무엇이든 편하게 이야기하세요.")
 
 
-# 2. 핵심 연구 로직 (Deep Research -> 분석 -> 답변)
-def run_research(query):
-    # (1) 검색 단계
-    with st.status("📚 교수님의 서재에서 문헌을 샅샅이 뒤지는 중...", expanded=True) as status:
+# --- 공통 함수: 모델 연결 (전수 조사 & 우회) ---
+def get_gemini_response(prompt_text):
+    candidates = [
+        "gemini-1.5-flash", "gemini-1.5-pro", "gemini-1.0-pro", "gemini-pro",
+        "models/gemini-1.5-flash", "models/gemini-1.5-pro"
+    ]
+
+    # 실제 API 목록 추가
+    try:
+        api_models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
+        candidates = list(set(api_models + candidates))
+    except:
+        pass
+
+    last_error = None
+    for model_name in candidates:
         try:
-            # [수정] Deep Search를 위한 다각도 쿼리 확장
+            model = genai.GenerativeModel(model_name)
+            response = model.generate_content(prompt_text)
+            return response.text
+        except Exception as e:
+            last_error = e
+            if "429" in str(e): time.sleep(5)
+            continue
+
+    return f"죄송합니다. 모델 연결에 실패했습니다. (오류: {str(last_error)})"
+
+
+# --- 기능 1: 심층 연구 로직 ---
+def run_research_mode(query):
+    with st.status("📚 문헌 탐색 및 사료 비판 중...", expanded=True) as status:
+        try:
+            # 석사급을 위한 쿼리 세분화 (학설사, 원전 위주)
             search_queries = [
-                f"{query} 역사적 배경과 전개 과정 심층 분석",
-                f"{query} 주요 쟁점 및 학설 대립 연구",
-                f"{query} RISS DBpia KISS 학술 논문 검색",  # 학술 DB 타겟팅
-                f"{query} 조선왕조실록 승정원일기 비변사등록 원문",  # 1차 사료 확대
-                f"{query} 역사학보 한국사연구 진단학보 논문",  # 주요 학술지 타겟팅
+                f"{query} 학계 연구 동향 및 최신 쟁점",
+                f"{query} 조선왕조실록 승정원일기 한국사데이터베이스 원문",
+                f"{query} RISS DBpia 학술지 논문 분석",
+                f"{query} primary sources historiography",
+                f"{query} 통설과 수정주의 해석 비교"
             ]
 
             all_results = []
-            seen_urls = set()  # 중복 URL 제거용
+            seen_urls = set()
 
-            # 다중 쿼리로 반복 검색 수행
-            for i, q in enumerate(search_queries):
-                status.write(f"🕵️ [{i + 1}/5] 문헌 탐색 중: {q}...")
+            for q in search_queries:
+                status.write(f"🕵️ 문헌 고증 중: {q}...")
                 try:
+                    # 전문성 강화를 위해 블로그 등은 배제
                     search_result = tavily.search(
-                        query=q,
-                        search_depth="advanced",
-                        max_results=3,  # [수정] 쿼리당 결과 수를 5->3으로 줄여 토큰 절약
-                        # 비전문적 도메인 차단
-                        exclude_domains=["blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io", "namu.wiki",
-                                         "dcinside.com", "fmkorea.com"]
+                        query=q, search_depth="advanced", max_results=3,
+                        exclude_domains=["namu.wiki", "blog.naver.com", "tistory.com", "dcinside.com"]
                     )
-
                     for result in search_result.get('results', []):
-                        url = result['url']
-                        if url not in seen_urls:
-                            # 2차 필터링: URL에 블로그 키워드가 있으면 스킵
-                            if not any(domain in url for domain in ["blog.naver", "tistory", "brunch", "cafe.naver"]):
-                                seen_urls.add(url)
-                                all_results.append(result)
-                except Exception as e:
-                    continue  # 특정 쿼리 실패해도 계속 진행
+                        if result['url'] not in seen_urls:
+                            seen_urls.add(result['url'])
+                            all_results.append(result)
+                except:
+                    continue
 
-            # [수정] 검색 결과 최적화 (토큰 한도 초과 방지)
-            # 너무 많은 자료는 429 오류의 주범이므로 상위 7~10개 핵심 자료만 선별
-            final_results = all_results[:8]
+            # 핵심 자료 10개 선별
+            final_results = all_results[:10]
 
-            if not final_results:
-                status.write("⚠️ 전문 자료 확보가 어려워 일반 검색으로 범위를 넓힙니다.")
-                fallback = tavily.search(query=query, search_depth="advanced", max_results=5)
-                final_results = fallback.get('results', [])
-            else:
-                status.write(f"✅ 총 {len(all_results)}건 중 {len(final_results)}건의 핵심 자료 엄선 완료")
-
-            # 검색 결과를 AI가 읽기 좋게 정리
             context_text = ""
-            for idx, result in enumerate(final_results):
-                # [수정] 내용 길이 제한: 각 자료당 600자까지만 읽도록 하여 전체 토큰 양을 조절
-                content_preview = result['content'][:600] + "..." if len(result['content']) > 600 else result['content']
-                context_text += f"[{idx + 1}] 내용: {content_preview}\n    출처: {result['url']}\n\n"
+            for idx, res in enumerate(final_results):
+                content_preview = res['content'][:800]  # 읽는 양 증가
+                context_text += f"[{idx + 1}] {content_preview}\n   (출처: {res['url']})\n\n"
 
-            status.update(label="📝 수집된 사료와 논문을 정독하고 비평문 작성 중...", state="running")
+            status.update(label="📝 학위 논문 수준으로 집필 중...", state="running")
+
+            # 페르소나: 서강대 석사생 (엄밀함, 비판적)
+            full_prompt = f"""
+            당신은 역사학 전공 석사 과정 연구원입니다. (서강학파의 엄밀한 학풍을 지향합니다)
+            사용자의 질문에 대해 수집된 문헌을 바탕으로 전문적인 학술 보고서를 작성하세요.
+
+            [수집 문헌]
+            {context_text}
+
+            [질문]
+            {query}
+
+            [작성 원칙]
+            1. **사료 비판**: 1차 사료(실록 등)와 2차 문헌(논문)을 명확히 구분하여 서술하십시오.
+            2. **학설사 정리**: 해당 주제에 대한 기존 학계의 통설과 최근의 반론(쟁점)을 비교하십시오.
+            3. **엄격한 인용**: 주관적 서술을 배제하고, 문장마다 근거가 되는 자료의 출처를 각주나 링크로 명시하십시오.
+            4. **구성**: [서론: 문제 제기] - [본론: 사료 분석 및 쟁점] - [결론: 종합 및 제언]의 형식을 갖추십시오.
+            5. **어조**: "합니다/했습니다"체가 아닌, 논문에 쓰이는 건조하고 전문적인 문체(평어체 혹은 정중한 보고서체)를 사용하십시오.
+            """
+
+            return get_gemini_response(full_prompt)
+
         except Exception as e:
-            status.update(label="❌ 검색 실패", state="error")
-            return f"검색 중 오류가 발생했습니다: {str(e)}"
-
-    # (2) 답변 생성 단계 (지도 교수 페르소나 + 429/404 오류 방지 우회 로직)
-    try:
-        full_prompt = f"""
-        당신은 역사학계에서 권위 있는 '지도 교수'입니다. 
-        사용자는 대학원 진학을 희망하는 열정적인 학부생입니다.
-        아래 [수집된 문헌]을 바탕으로 사용자의 [질문]에 대해 깊이 있는 학술적 답변을 제공하세요.
-
-        [수집된 문헌]
-        {context_text}
-
-        [질문]
-        {query}
-
-        [답변 가이드라인]
-        1. **통설과 쟁점 제시**: 단순히 사실만 나열하지 말고, 해당 주제에 대한 학계의 통설과 이견(쟁점)이 있다면 반드시 언급하세요.
-        2. **엄격한 사료 비판**: '조선왕조실록' 등 1차 사료와 후대 연구(논문)를 구분하여 서술하세요.
-        3. **논문 인용 강화**: 답변 도중 관련 논문이나 연구 성과가 있다면 적극적으로 인용하세요.
-        4. **출처 명시**: 모든 주장에 대해 각주나 링크를 달아주세요. 형식: [자료명](URL)
-        5. **교수적 제언**: 답변 마지막에는 더 찾아보면 좋을 연구 주제를 '교수의 코멘트'로 덧붙이세요.
-        6. **블로그 배제**: 비전문적인 블로그 내용은 철저히 무시하세요.
-
-        답변은 논문 형식으로 전문적이고 논리정연하게 작성하세요.
-        """
-
-        # [수정] 모델 연결 로직 강화: 404 오류(모델 없음) 원천 차단을 위한 전수 조사 리스트
-        # 가능한 모든 모델명 조합을 하드코딩으로 넣어 하나라도 걸리게 함
-        candidates = [
-            # 1.5 Flash 계열 (최우선 - 속도/한도 유리)
-            "gemini-1.5-flash",
-            "gemini-1.5-flash-latest",
-            "gemini-1.5-flash-001",
-            "models/gemini-1.5-flash",
-            "models/gemini-1.5-flash-latest",
-            "models/gemini-1.5-flash-001",
-
-            # 1.5 Pro 계열 (차선 - 성능 유리)
-            "gemini-1.5-pro",
-            "gemini-1.5-pro-latest",
-            "gemini-1.5-pro-001",
-            "models/gemini-1.5-pro",
-            "models/gemini-1.5-pro-latest",
-            "models/gemini-1.5-pro-001",
-
-            # 1.0 Pro 및 구버전 계열 (최후의 수단)
-            "gemini-1.0-pro",
-            "models/gemini-1.0-pro",
-            "gemini-pro",
-            "models/gemini-pro"
-        ]
-
-        # API를 통해 실제 조회된 모델도 추가 (중복 방지)
-        try:
-            for m in genai.list_models():
-                if 'generateContent' in m.supported_generation_methods:
-                    if m.name not in candidates:
-                        candidates.append(m.name)
-        except:
-            pass
-
-        final_response = None
-        last_error = None
-        connected_model = None
-
-        for model_name in candidates:
-            try:
-                # 모델 초기화 및 생성 시도
-                model = genai.GenerativeModel(model_name)
-                response = model.generate_content(full_prompt)
-                final_response = response.text
-                connected_model = model_name
-                break  # 성공하면 루프 탈출
-            except Exception as e:
-                last_error = e
-                # [중요] 404(Not Found)는 즉시 다음 모델 시도
-                if "404" in str(e) or "not found" in str(e).lower():
-                    continue
-                # [중요] 429(Too Many Requests)는 20초 대기 후 재시도 (다음 모델로 넘어가거나 재시도)
-                if "429" in str(e) or "quota" in str(e).lower():
-                    time.sleep(20)
-                    continue
-                # 그 외 오류도 일단 무시하고 다음 후보 시도
-                continue
-
-        if final_response:
-            # 디버깅용: 어떤 모델에 연결됐는지 로그 출력 (필요시 주석 해제)
-            # print(f"Connected to: {connected_model}")
-            return final_response
-        else:
-            return f"모든 모델 연결에 실패했습니다. API 키 상태를 확인해주세요. (마지막 오류: {str(last_error)})"
-
-    except Exception as e:
-        return f"답변 생성 중 오류가 발생했습니다: {str(e)}"
+            return f"연구 진행 중 오류 발생: {str(e)}"
 
 
-# 3. 채팅 인터페이스
+# --- 기능 2: 휴게실 (잡담) 로직 ---
+def run_chat_mode(query):
+    # 검색 없이 순수 LLM 대화 (빠름)
+    full_prompt = f"""
+    당신은 역사학 연구실의 박식하고 유머러스한 선배 대학원생입니다.
+    지금은 연구 시간이 아니라 휴게실에서 후배(사용자)와 커피를 마시며 담소를 나누는 시간입니다.
+
+    [사용자 말]
+    {query}
+
+    [행동 지침]
+    1. 검색을 하지 않고 당신의 배경지식과 공감 능력을 발휘하세요.
+    2. 말투: 친근하고 위트 있게 (예: "아이고, 논문 쓰느라 고생이 많네.", "그건 사실 이런 맥락이지.")
+    3. 주제: 연애, 진로, 역사 가십, 인생 상담 등 무엇이든 가능합니다.
+    4. 역사적 지식을 은근히 섞어서 농담을 던지는 것을 좋아합니다.
+    5. 너무 딱딱하게 굴지 마십시오. 여기는 휴게실입니다.
+    """
+    return get_gemini_response(full_prompt)
+
+
+# --- 채팅 인터페이스 ---
 if "messages" not in st.session_state:
-    st.session_state["messages"] = [
-        {"role": "assistant", "content": "자네 왔는가. 이번엔 어떤 주제를 깊이 있게 파고들어 볼 텐가? 논문과 사료를 바탕으로 엄밀하게 검토해 주겠네."}]
+    st.session_state["messages"] = [{"role": "assistant", "content": "어서 오게. 오늘은 연구를 진행할 텐가, 아니면 잠시 머리를 식힐 텐가?"}]
 
+# 채팅 기록 표시
 for msg in st.session_state.messages:
     st.chat_message(msg["role"]).write(msg["content"])
 
-if prompt := st.chat_input("예: 1920년대 문화통치의 기만성에 대한 학계의 주요 쟁점을 알려주세요."):
+# 입력 처리
+if prompt := st.chat_input("메시지를 입력하세요..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     st.chat_message("user").write(prompt)
 
     with st.chat_message("assistant"):
-        # 에이전트 실행
-        response_text = run_research(prompt)
+        message_placeholder = st.empty()
 
-        st.write(response_text)
+        # 모드에 따른 분기 처리
+        if mode == "🎓 석사 학위 논문 연구":
+            response_text = run_research_mode(prompt)
+        else:
+            # 잡담 모드는 로딩 바 없이 바로 응답
+            with st.spinner("☕ 생각 정리 중..."):
+                response_text = run_chat_mode(prompt)
+
+        message_placeholder.write(response_text)
         st.session_state.messages.append({"role": "assistant", "content": response_text})
